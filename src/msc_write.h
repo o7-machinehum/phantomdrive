@@ -5,7 +5,7 @@
 #ifndef MSC_WRITE_H_
 #define MSC_WRITE_H_
 
-#include "bot_state.h"
+#include "bot.h"
 
 void msc_write_sectors(void);
 

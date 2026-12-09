@@ -110,6 +110,9 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
         while (sectors_left > 0) {
             if (!write_received_chunk(buf, lba, chunk_sectors)) {
                 bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
+                g_bot.residue = (uint32_t)sectors_left * SECTOR_SIZE;
+                if (sectors_left > chunk_sectors)
+                    R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_STALL;
                 break;
             }
 
@@ -151,8 +154,5 @@ void msc_write_sectors(void)
 
     write_profile_log();
 
-    if (g_bot.transfer_bytes_left == 0) {
-        g_bot.transfer_flags &= ~BOT_FLAG_DATA_OUT;
-        bot_send_csw();
-    }
+    bot_send_csw();
 }

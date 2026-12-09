@@ -3,7 +3,7 @@
  */
 #include "ff.h"
 #include "diskio.h"
-#include "bot_state.h"
+#include "bot.h"
 #include "phantomdrive.h"
 #include "sd.h"
 #include "unlock_file_diskio.h"

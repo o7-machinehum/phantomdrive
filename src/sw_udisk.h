@@ -8,7 +8,6 @@
 #ifndef SW_UDISK_H_
 #define SW_UDISK_H_
 
-#include "bot_state.h"
 #include "bot.h"
 
 #endif /* SW_UDISK_H_ */

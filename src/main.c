@@ -8,7 +8,6 @@
 #include "CH56x_usb_devbulk_desc_cmd.h"
 
 #include "bot.h"
-#include "scsi_tables.h"
 #include "sd.h"
 #include "phantomdrive.h"
 #include "unlock_file.h"
@@ -34,7 +33,6 @@ usb_descriptor_usb_vid_pid_t vid_pid =
 
 static const char usb_product[] = "Phantomdrive";
 static const char usb_vendor[] = "Rootkitlabs";
-static const char scsi_vendor[] = "RKlabs"; /* SCSI vendor is limited to 8 characters. */
 
 
 /* Init: GPIO/BSP -> UART -> SD -> PhantomDrive -> USB -> main loop */
@@ -68,7 +66,6 @@ int main()
 	phantomdrive_init(unique_id.sn_64b);
 	if (!unlock_file_init())
 		log_printf("FAT32 unavailable; format the decoy drive from the host\r\n");
-	scsi_inquiry_set_identity(scsi_vendor, usb_product);
 
 	/* Expose USB only after the SD-backed volume is fully initialized. */
 	R32_USB_CONTROL = 0;

@@ -1,6 +1,6 @@
 #include "phantomdrive.h"
 #include "phantomdrive_crypto.h"
-#include "bot_state.h"
+#include "bot.h"
 #include "CH56x_ecdc.h"
 
 static uint32_t xts_data_key[8];

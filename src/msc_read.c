@@ -203,11 +203,10 @@ void msc_read_sectors(void)
     uint32_t actual_lba = compute_physical_lba(g_bot.current_lba);
 
     if (!read_stream_usb2(actual_lba, preqnum)) {
-        bot_set_sense(SENSE_KEY_MEDIUM_ERROR, 0x11, CSW_STATUS_FAILED);
+        bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_READ_ERROR, CSW_STATUS_FAILED);
     }
 
     g_bot.current_lba += preqnum;
 
     bot_send_csw();
-    g_bot.transfer_flags &= ~BOT_FLAG_DATA_IN;
 }

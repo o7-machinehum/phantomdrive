@@ -5,7 +5,7 @@
 #ifndef MSC_READ_H_
 #define MSC_READ_H_
 
-#include "bot_state.h"
+#include "bot.h"
 
 void msc_read_sectors(void);
 
