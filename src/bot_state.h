@@ -10,7 +10,6 @@ extern "C" {
 
 #include <stdbool.h>
 #include "CH56x_common.h"
-#include "CH56x_emmc.h"
 
 #define SECTOR_SIZE             512
 #define CBW_SIZE                31
@@ -37,10 +36,6 @@ extern "C" {
 #define BOT_FLAG_DATA_IN        0x01
 #define BOT_FLAG_DATA_OUT       0x02
 #define BOT_FLAG_CSW_PENDING    0x04
-
-/* eMMC transfer mode bits [CH569DS1.PDF: R32_EMMC_TRAN_MODE] */
-#define EMMC_TRAN_AUTOGAPSTOP   (1 << 4)
-#define EMMC_TRAN_GAP_STOP      (1 << 1)
 
 /* MSC class requests */
 #define CMD_UDISK_RESET         0xFF
@@ -123,14 +118,11 @@ typedef struct {
 extern bot_state_t   g_bot;
 extern BULK_ONLY_CMD g_cbw_csw;
 extern uint8_t      *g_response_ptr;
-extern EMMC_PARAMETER TF_EMMCParam;
 
 extern __attribute__((aligned(16))) uint8_t UDisk_In_Buf[UDISK_BUF_SIZE]
     __attribute__((section(".DMADATA")));
 extern __attribute__((aligned(16))) uint8_t UDisk_Out_Buf[UDISK_BUF_SIZE]
     __attribute__((section(".DMADATA")));
-
-void EMMC_IRQHandler(void) __attribute__((interrupt));
 
 #ifdef __cplusplus
 }

@@ -1,12 +1,12 @@
-/* msc_read.c - MSC READ10: streaming circular buffer from eMMC to USB
+/* msc_read.c - MSC READ10: streaming circular buffer from SD to USB
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "msc_read.h"
-#include "emmc_ops.h"
+#include "bot.h"
+#include "phantomdrive.h"
+#include "sd.h"
 #include "CH56x_usb20_devbulk.h"
 #include <stdbool.h>
-
-extern void bot_send_csw(void);
 
 #define READ_RING_SECTORS (UDISK_BUF_SIZE / SECTOR_SIZE)
 
@@ -18,21 +18,21 @@ extern void bot_send_csw(void);
                       v
   +--------+--------+--------+-------------+-------------+
   | slot 0 | slot 1 | slot 2 | slot 3      | slot 4      |
-  | sent   | USB TX | ready  | decrypt now | eMMC fills  | ...
+  | sent   | USB TX | ready  | decrypt now | SD fills    | ...
   +--------+--------+--------+-------------+-------------+
              ^        ^          ^              ^
              |        |          |              |
-          usb_slot    |      completed_slot   emmc_slot
+          usb_slot    |      completed_slot   sd_slot
                       |
                decrypted and waiting
 */
 
 typedef struct {
-    uint16_t emmc_done; // Count of how many sectors eMMC has finished reading into RAM
-    uint16_t usb_done; // Count of how many sectors have been handled to USB for TX
-    uint8_t emmc_slot; // During a read, eMMC writes SD-Card data to... UDisk_In_Buf + emmc_slot * 512
-    uint8_t usb_slot; // During a read, USB reads data from... UDisk_In_Buf + usb_slot + emmc_slot * 512
-    bool emmc_paused_for_usb_buffer;
+    uint16_t sd_done;  /* Count of sectors SD DMA has written into RAM */
+    uint16_t usb_done; /* Count of sectors queued to USB for TX */
+    uint8_t sd_slot;   /* Next ring slot filled by SD DMA: UDisk_In_Buf + sd_slot * 512 */
+    uint8_t usb_slot;  /* Next ring slot sent by USB TX: UDisk_In_Buf + usb_slot * 512 */
+    bool sd_paused_for_usb_buffer;
     bool usb_first_packet;
 } read_pipe_t;
 
@@ -51,12 +51,12 @@ static inline uint8_t *read_ring_slot(uint8_t slot)
 
 static inline bool read_pipe_has_safe_usb_sector(const read_pipe_t *pipe)
 {
-    return pipe->emmc_done > 1 && pipe->usb_done < pipe->emmc_done - 1;
+    return pipe->sd_done > 1 && pipe->usb_done < pipe->sd_done - 1;
 }
 
-static inline bool read_pipe_has_space_for_emmc(const read_pipe_t *pipe)
+static inline bool read_pipe_has_space_for_sd(const read_pipe_t *pipe)
 {
-    return (pipe->emmc_done - pipe->usb_done) < (READ_RING_SECTORS - 2);
+    return (pipe->sd_done - pipe->usb_done) < (READ_RING_SECTORS - 2);
 }
 
 static void queue_usb_read_sector(uint8_t send_slot)
@@ -69,15 +69,19 @@ static void queue_usb_read_sector(uint8_t send_slot)
     R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_ACK;
 }
 
-static void read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
+static bool read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
 {
+    if (preqnum == 0)
+        return true;
+
     bool decrypt = !phantomdrive_is_locked();
+    bool had_error = false;
     read_pipe_t pipe = {
-        .emmc_done = 0,
+        .sd_done = 0,
         .usb_done = 0,
-        .emmc_slot = 0,
+        .sd_slot = 0,
         .usb_slot = 0,
-        .emmc_paused_for_usb_buffer = false,
+        .sd_paused_for_usb_buffer = false,
         .usb_first_packet = true,
     };
 
@@ -88,9 +92,12 @@ static void read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
     R8_UEP0_RX_CTRL = UEP_R_RES_NAK;
     R8_UEP1_TX_CTRL |= RB_UEP_T_AUTOTOG;
 
-    emmc_start_multiblock_read(UDisk_In_Buf, actual_lba, preqnum);
+    if (!sd_read_stream_start(actual_lba, UDisk_In_Buf, preqnum)) {
+        had_error = true;
+        goto cleanup;
+    }
 
-    /* Interleaved eMMC DMA read + USB2 TX polling loop */
+    /* Interleaved SD DMA read + USB2 TX polling loop */
     while (1)
     {
         bool usb_tx_done = R8_USB_INT_FG & RB_USB_IF_TRANSFER;
@@ -98,62 +105,57 @@ static void read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
         if (usb_tx_done)
             R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_NAK;
 
-        /* USB sends one sector behind eMMC so it never sees the sector being filled. */
+        /* USB sends one sector behind SD so it never sees the sector being filled. */
         if (read_pipe_has_safe_usb_sector(&pipe) &&
             (usb_tx_done || pipe.usb_first_packet)) {
             uint8_t send_slot = pipe.usb_slot;
 
-            // Clear USB transfer complete interrupt flag
             R8_USB_INT_FG = RB_USB_IF_TRANSFER;
-
             pipe.usb_first_packet = false;
 
-            // We can send this slot out
             queue_usb_read_sector(send_slot);
 
             pipe.usb_done++;
             pipe.usb_slot = next_read_ring_slot(pipe.usb_slot);
-            if (pipe.emmc_paused_for_usb_buffer) {
-                pipe.emmc_paused_for_usb_buffer = false;
-                emmc_release_gap_stop();
+            if (pipe.sd_paused_for_usb_buffer) {
+                pipe.sd_paused_for_usb_buffer = false;
+                sd_read_stream_release_gap();
             }
         }
 
         if (R8_USB_INT_FG & RB_USB_IF_SETUOACT)
             R8_USB_INT_FG = RB_USB_IF_SETUOACT;
 
-        if (R16_EMMC_INT_FG & RB_EMMC_IF_BKGAP) {
-            uint8_t completed_slot = pipe.emmc_slot;
-            uint8_t *completed_sector = read_ring_slot(completed_slot);
+        sd_stream_event_t ev = sd_read_stream_poll();
+        if (ev == SD_STREAM_BLOCK_GAP) {
+            uint8_t *completed_sector = read_ring_slot(pipe.sd_slot);
 
             if (decrypt)
-                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.emmc_done, 1);
+                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.sd_done, 1);
 
-            R16_EMMC_INT_FG = RB_EMMC_IF_BKGAP;
-            pipe.emmc_done++;
-            pipe.emmc_slot = next_read_ring_slot(pipe.emmc_slot);
-            R32_EMMC_DMA_BEG1 = (uint32_t)(uint8_t *)read_ring_slot(pipe.emmc_slot);
+            pipe.sd_done++;
+            pipe.sd_slot = next_read_ring_slot(pipe.sd_slot);
 
-            if (read_pipe_has_space_for_emmc(&pipe))
-                emmc_release_gap_stop();
-            else
-                pipe.emmc_paused_for_usb_buffer = true;
-        }
-        else if (R16_EMMC_INT_FG & RB_EMMC_IF_TRANDONE) {
-            uint8_t completed_slot = pipe.emmc_slot;
-            uint8_t *completed_sector = read_ring_slot(completed_slot);
+            bool has_space = read_pipe_has_space_for_sd(&pipe);
+            pipe.sd_paused_for_usb_buffer = !has_space;
+            sd_read_stream_ack_gap(read_ring_slot(pipe.sd_slot), has_space);
+        } else if (ev == SD_STREAM_DONE) {
+            uint8_t *completed_sector = read_ring_slot(pipe.sd_slot);
 
             if (decrypt)
-                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.emmc_done, 1);
+                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.sd_done, 1);
 
-            R16_EMMC_INT_FG = RB_EMMC_IF_TRANDONE | RB_EMMC_IF_CMDDONE;
-            pipe.emmc_done++;
+            sd_read_stream_ack_done();
+            pipe.sd_done++;
+            break;
+        } else if (ev == SD_STREAM_ERROR) {
+            had_error = true;
             break;
         }
     }
 
-    /* Drain remaining USB sends after eMMC is done */
-    while (pipe.usb_done < pipe.emmc_done)
+    /* Drain remaining USB sends after SD read completes */
+    while (!had_error && pipe.usb_done < pipe.sd_done)
     {
         bool usb_tx_done = R8_USB_INT_FG & RB_USB_IF_TRANSFER;
 
@@ -176,16 +178,21 @@ static void read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
             R8_USB_INT_FG = RB_USB_IF_SETUOACT;
     }
 
-    while (!(R8_USB_INT_FG & RB_USB_IF_TRANSFER));
-    R8_USB_INT_FG = RB_USB_IF_TRANSFER;
-    R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_NAK;
+    if (pipe.usb_done > 0) {
+        while (!(R8_USB_INT_FG & RB_USB_IF_TRANSFER));
+        R8_USB_INT_FG = RB_USB_IF_TRANSFER;
+        R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_NAK;
+    }
 
-    emmc_stop_multiblock_read();
+    if (!sd_read_stream_stop(had_error))
+        had_error = true;
 
+cleanup:
     R8_UEP1_TX_CTRL &= ~RB_UEP_T_AUTOTOG;
     PFIC_EnableIRQ(USBHS_IRQn);
     R8_UEP0_TX_CTRL = uep0txsave;
     R8_UEP0_RX_CTRL = uep0rxsave;
+    return !had_error;
 }
 
 void msc_read_sectors(void)
@@ -195,7 +202,9 @@ void msc_read_sectors(void)
 
     uint32_t actual_lba = compute_physical_lba(g_bot.current_lba);
 
-    read_stream_usb2(actual_lba, preqnum);
+    if (!read_stream_usb2(actual_lba, preqnum)) {
+        bot_set_sense(SENSE_KEY_MEDIUM_ERROR, 0x11, CSW_STATUS_FAILED);
+    }
 
     g_bot.current_lba += preqnum;
 

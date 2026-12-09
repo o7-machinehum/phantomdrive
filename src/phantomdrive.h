@@ -22,4 +22,11 @@ void phantomdrive_encrypt_buf(uint8_t *buf, uint32_t sd_lba, uint16_t num_sector
 void phantomdrive_decrypt_buf(uint8_t *buf, uint32_t sd_lba, uint16_t num_sectors);
 void phantomdrive_ecdc_disable_data_path(void);
 
+static inline uint32_t compute_physical_lba(uint32_t host_lba)
+{
+	if (!phantomdrive_is_locked())
+		return host_lba + LOCKED_SECTORS;
+	return host_lba;
+}
+
 #endif /* PHANTOMDRIVE_H_ */

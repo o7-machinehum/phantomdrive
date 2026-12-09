@@ -46,7 +46,7 @@ RVMSIS_SRCS = $(wildcard $(RVMSIS_DIR)/*.c)
 OBJS       += $(patsubst $(RVMSIS_DIR)/%.c,$(BUILD_DIR)/%.o,$(RVMSIS_SRCS))
 
 DRV_DIR   = ./wch-ch56x-bsp/drv
-DRV_SRCS  = $(wildcard $(DRV_DIR)/*.c)
+DRV_SRCS  = $(filter-out $(DRV_DIR)/CH56x_emmc.c,$(wildcard $(DRV_DIR)/*.c))
 OBJS     += $(patsubst $(DRV_DIR)/%.c,$(BUILD_DIR)/%.o,$(DRV_SRCS))
 
 BOARD_DIR   = ./wch-ch56x-bsp/board

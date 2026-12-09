@@ -56,21 +56,15 @@ int main()
 	log_printf("Phantomdrive FW v1.0 (CPr Freq=%d MHz)\r\n", (FREQ_SYS/1000000));
 
 	log_printf("Initializing SD card...\r\n");
-	uint8_t sta = SDCardInit(&TF_EMMCParam);
-
-	if(sta != OP_SUCCESS)
+	if(!sd_init())
 	{
-		log_printf("SD init FAILED (sta=%d)\r\n", sta);
+		log_printf("SD init FAILED\r\n");
 		while(1) {} // Something's wrong, sit here forever
 	}
 
-	/* Enable eMMC error IRQ after init (BKGAP/TRANDONE polled in data path) */
-	PFIC_EnableIRQ(EMMC_IRQn);
-	TF_EMMCParam.EMMCOpErr = 0;
-
-	log_printf("SD OK: %d sectors (%d MB)\r\n",
-		TF_EMMCParam.EMMCSecNum,
-		TF_EMMCParam.EMMCSecNum / 2048);
+	log_printf("SD OK: %lu sectors (%lu MB)\r\n",
+		(unsigned long)sd_sector_count(),
+		(unsigned long)(sd_sector_count() / 2048));
 	phantomdrive_init(unique_id.sn_64b);
 	if (!unlock_file_init())
 		log_printf("FAT32 unavailable; format the decoy drive from the host\r\n");
