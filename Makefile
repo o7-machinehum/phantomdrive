@@ -12,17 +12,8 @@ endif
 
 # Define option(s) defined in pre-processor compiler option(s)
 DEFINE_OPTS = -DMSC_DEVICE
-AES_MODE ?= XTS
 KDF_ROUNDS ?= 100000
 LOCKED_SECTORS ?= 16777216
-
-ifeq ($(AES_MODE),CTR)
-AES_SRCS = $(USER_DIR)/phantomdrive_aes_ctr.c
-else ifeq ($(AES_MODE),XTS)
-AES_SRCS = $(USER_DIR)/phantomdrive_aes_xts.c
-else
-$(error AES_MODE must be CTR or XTS)
-endif
 
 ifeq ($(KDF_ROUNDS),100000)
 KDF_MODE = 100K
@@ -46,7 +37,7 @@ OPTIM_OPTS = -O3
 #DEBUG = -g
 DEBUG =
 
-BUILD_DIR = ./build/$(AES_MODE)_$(KDF_MODE)
+BUILD_DIR = ./build/XTS_$(KDF_MODE)
 
 PROJECT = $(BUILD_DIR)/Phantomdrive_MSC
 
@@ -69,8 +60,7 @@ USB_SRCS  = \
 OBJS        += $(patsubst $(USB_DIR)/%.c,$(BUILD_DIR)/%.o,$(USB_SRCS))
 
 USER_DIR  = ./src
-USER_AES_SRCS = $(USER_DIR)/phantomdrive_aes_ctr.c $(USER_DIR)/phantomdrive_aes_xts.c
-USER_SRCS = $(filter-out $(USER_AES_SRCS),$(wildcard $(USER_DIR)/*.c)) $(AES_SRCS)
+USER_SRCS = $(wildcard $(USER_DIR)/*.c)
 OBJS     += $(patsubst $(USER_DIR)/%.c,$(BUILD_DIR)/%.o,$(USER_SRCS))
 
 FATFS_DIR = ./third_party/fatfs

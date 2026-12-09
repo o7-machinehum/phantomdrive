@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -Wall -Wextra -O2
 LDLIBS = -lcrypto -lssl
 BUILD_DIR = build
-TESTS = sha256_test pbkdf2_test ctr_test xts_test
+TESTS = sha256_test pbkdf2_test xts_test
 KDF_ROUNDS ?= 100000
 
 ifeq ($(KDF_ROUNDS),100000)
@@ -24,9 +24,6 @@ $(BUILD_DIR)/sha256_test: $(OBJ_DIR)/sha256_test.o $(OBJ_DIR)/crypto.o
 	$(CC) $^ $(LDLIBS) -o $@
 
 $(BUILD_DIR)/pbkdf2_test: $(OBJ_DIR)/pbkdf2_test.o $(OBJ_DIR)/crypto.o
-	$(CC) $^ $(LDLIBS) -o $@
-
-$(BUILD_DIR)/ctr_test: $(OBJ_DIR)/ctr_test.o $(OBJ_DIR)/crypto.o
 	$(CC) $^ $(LDLIBS) -o $@
 
 $(BUILD_DIR)/xts_test: $(OBJ_DIR)/xts_test.o $(OBJ_DIR)/crypto.o

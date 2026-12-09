@@ -35,40 +35,25 @@ make pbkdf2_test KDF_ROUNDS=600000
 
 This compares the project KDF at 600,000 iterations against OpenSSL.
 
-### AES-CTR Test
+### AES-XTS Test
 
-First write data through an unlocked Phantomdrive running the AES-CTR firmware,
-then unmount it, remove the SD card, and insert the SD card into the computer.
-Set the password and device salt in `ctr_test.c`. You can find the salt with:
+First write data through an unlocked Phantomdrive, then unmount it, remove the
+SD card, and insert the SD card into the computer. Set the password and device
+salt in `xts_test.c`. You can find the salt with:
 
 ``` bash
 udevadm info --query=property --name=/dev/sdc | grep ID_SERIAL_SHORT
-ID_SERIAL_SHORT=HydraUSB3_SN:34FC1FA7145467F7
+ID_SERIAL_SHORT=Phantomdrive_SN:3CFB1FA714546FF6
 ```
 
-Then fill out the required values in `ctr_test.c`:
+Then fill out the required values in `xts_test.c`:
 
 ``` C
 const uint8_t password[] = "pineapple";
-uint8_t salt[KDF_SALT_SIZE] = {0x34, 0xfc, 0x1f, 0xa7, 0x14, 0x54, 0x67, 0xf7};
+uint8_t salt[KDF_SALT_SIZE] = {0x3c, 0xfb, 0x1f, 0xa7, 0x14, 0x54, 0x6f, 0xf6};
 ```
 
-``` bash
-make ctr_test
-sudo ./build/ctr_test /dev/sdX
-sudo losetup -Pf --show unencrypted.blob
-sudo mount /dev/loop0p1 /mnt/
-# Verify your files. You can use f3 if you like.
-```
-
-`ctr_test` reads the ciphertext actually written by the device, derives the key
-with the project KDF, and decrypts it with OpenSSL AES-256-CTR.
-
-### AES-XTS Test
-
-First write data through an unlocked Phantomdrive running the AES-XTS firmware,
-then unmount it, remove the SD card, and insert the SD card into the computer.
-Set the password and device salt in `xts_test.c`, then decrypt the raw SD card:
+Decrypt the raw SD card:
 
 ``` bash
 cd test
@@ -76,6 +61,7 @@ make xts_test
 sudo ./build/xts_test /dev/sdX
 sudo losetup -Pf --show unencrypted.blob
 sudo mount /dev/loop0p1 /mnt/
+# Verify your files. You can use f3 if you like.
 ```
 
 `xts_test` reads the ciphertext actually written by the device, derives the data

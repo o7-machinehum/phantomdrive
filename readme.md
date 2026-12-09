@@ -42,10 +42,10 @@ make UART=1 # Enable UART
 
 ## Build and Flashing the project
 
-The AES mode, PBKDF2 iteration count, and locked capacity can be selected
-independently. Supported KDF values are `100000` and `600000`; 100,000 is the
-default. `LOCKED_SECTORS` sets the locked (decoy) capacity in 512-byte sectors
-and defaults to 16,777,216 sectors (8 GiB). It must be smaller than the physical
+The PBKDF2 iteration count and locked capacity can be selected independently.
+Supported KDF values are `100000` and `600000`; 100,000 is the default.
+`LOCKED_SECTORS` sets the locked (decoy) capacity in 512-byte sectors and
+defaults to 16,777,216 sectors (8 GiB). It must be smaller than the physical
 card's sector count; otherwise the unlocked capacity calculation underflows.
 
 ``` bash
@@ -54,17 +54,16 @@ card's sector count; otherwise the unlocked capacity calculation underflows.
 
 # Build and flash AES-XTS firmware with 600,000 PBKDF2 iterations and an
 # 8 GiB locked capacity
-make AES_MODE=XTS KDF_ROUNDS=600000 LOCKED_SECTORS=16777216 flash
+make KDF_ROUNDS=600000 LOCKED_SECTORS=16777216 flash
 
-# Or build and flash AES-CTR firmware with 100,000 iterations
-make AES_MODE=CTR KDF_ROUNDS=100000 flash
+# Or build and flash with the default 100,000 iterations
+make KDF_ROUNDS=100000 flash
 
-# Build all four AES/KDF combinations
+# Build both KDF configurations
 ./release.sh
 ```
 
-The four builds are written to `build/CTR_100K`, `build/CTR_600K`,
-`build/XTS_100K`, and `build/XTS_600K`.
+The builds are written to `build/XTS_100K` and `build/XTS_600K`.
 
 ## Unlocking Drive
 ``` bash
@@ -87,9 +86,9 @@ On the same note, please ensure your text editor doesn't cash/backup files, if t
 
 This code has not been professionally audited. Treat Phantomdrive as an experimental open source hardware/firmware project rather than a formally reviewed security product. The current level of validation is described in the [test README](test/readme.md). I am not responsible for loss of data, security incidents, or other damage resulting from use of this project.
 
-The encrypted area can use AES-256-CTR or AES-256-XTS, with keys derived using
-PBKDF2-HMAC-SHA256 and either 100,000 or 600,000 iterations. AES mode and KDF
-iteration count affect the on-disk format, so firmware built with different
+The encrypted area uses AES-256-XTS, with keys derived using
+PBKDF2-HMAC-SHA256 and either 100,000 or 600,000 iterations. The KDF
+iteration count affects the on-disk format, so firmware built with different
 settings cannot decrypt the same data without migration or reformatting.
 
 Unlocking accepts any file of up to 256 bytes in the root directory containing `password:YourPassword`; `password:` is reserved across the locked volume, and values following it are captured in RAM and zeroed before SD writes. FatFs deletes the matching file before unlocking and creates FAT32 at startup if the decoy volume does not already contain FAT32.
