@@ -18,35 +18,6 @@ typedef enum {
 	SD_STREAM_ERROR,
 } sd_stream_event_t;
 
-#ifdef DEBUG
-typedef struct {
-	uint64_t acmd23_cycles;
-	uint64_t acmd23_max_cycles;
-	uint64_t cmd25_cycles;
-	uint64_t cmd25_max_cycles;
-	uint64_t data_cycles;
-	uint64_t data_max_cycles;
-	uint64_t bkgap_wait_cycles;
-	uint64_t bkgap_wait_max_cycles;
-	uint64_t trandone_wait_cycles;
-	uint64_t trandone_wait_max_cycles;
-	uint64_t cmd12_cycles;
-	uint64_t cmd12_max_cycles;
-	uint32_t calls;
-	uint32_t req_sectors;
-	uint32_t done_sectors;
-	uint32_t bkgaps;
-	uint32_t invalid_addr_errors;
-	uint32_t acmd23_errors;
-	uint32_t cmd25_errors;
-	uint32_t data_errors;
-	uint32_t cmd12_errors;
-} sd_write_profile_t;
-
-extern sd_write_profile_t sd_write_prof;
-void sd_write_profile_reset(void);
-#endif
-
 /* Initialize the CH569 eMMC controller and SDHC/SDXC card. */
 bool sd_init(void);
 

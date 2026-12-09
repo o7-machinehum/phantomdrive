@@ -68,36 +68,6 @@ static uint16_t sd_rca;
 static __attribute__((aligned(16))) uint8_t sd_ctrl_buf[SD_SWITCH_STATUS_LEN]
 	__attribute__((section(".DMADATA")));
 
-#ifdef DEBUG
-sd_write_profile_t sd_write_prof;
-
-static inline uint32_t sd_prof_now(void) { return ~bsp_get_SysTickCNT_LSB(); }
-
-static void sd_prof_add(uint64_t *sum, uint64_t *max, uint32_t start)
-{
-	uint32_t cycles = sd_prof_now() - start;
-
-	*sum += cycles;
-	if (cycles > *max)
-		*max = cycles;
-}
-
-void sd_write_profile_reset(void)
-{
-	memset(&sd_write_prof, 0, sizeof(sd_write_prof));
-}
-
-#define SD_PROF_START(var)         uint32_t var = sd_prof_now()
-#define SD_PROF_RESET(var)         do { var = sd_prof_now(); } while (0)
-#define SD_PROF_ADD(field, start)  sd_prof_add(&sd_write_prof.field##_cycles, &sd_write_prof.field##_max_cycles, (start))
-#define SD_PROF_INC(field, n)      do { sd_write_prof.field += (n); } while (0)
-#else
-#define SD_PROF_START(var)         ((void)0)
-#define SD_PROF_RESET(var)         ((void)0)
-#define SD_PROF_ADD(field, start)  ((void)0)
-#define SD_PROF_INC(field, n)      ((void)0)
-#endif
-
 static inline bool sd_dat0_high(void)
 {
 	return (R32_EMMC_STATUS & RB_EMMC_DAT0STA) != 0;
@@ -391,28 +361,14 @@ bool sd_write_multi(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors)
 	if (num_sectors == 0)
 		return true;
 
-	SD_PROF_INC(calls, 1);
-	SD_PROF_INC(req_sectors, num_sectors);
-
-	if (lba >= sd_sectors || num_sectors > sd_sectors - lba) {
-		SD_PROF_INC(invalid_addr_errors, 1);
+	if (lba >= sd_sectors || num_sectors > sd_sectors - lba)
 		return false;
-	}
 
 	/* Best-effort ACMD23 pre-erase hint for multi-block writes. */
-	if (num_sectors > 1) {
-		SD_PROF_START(acmd_start);
-		bool ok = sd_send_app_cmd(sd_rca, num_sectors, SD_CMD_STD(SD_CMD23), SD_CMD_TIMEOUT_MS);
-		SD_PROF_ADD(acmd23, acmd_start);
-		if (!ok)
-			SD_PROF_INC(acmd23_errors, 1);
-	}
+	if (num_sectors > 1)
+		(void)sd_send_app_cmd(sd_rca, num_sectors, SD_CMD_STD(SD_CMD23), SD_CMD_TIMEOUT_MS);
 
-	SD_PROF_START(cmd25_start);
-	bool cmd25_ok = sd_send_cmd(lba, SD_CMD_STD(SD_CMD25), SD_CMD_TIMEOUT_MS);
-	SD_PROF_ADD(cmd25, cmd25_start);
-	if (!cmd25_ok) {
-		SD_PROF_INC(cmd25_errors, 1);
+	if (!sd_send_cmd(lba, SD_CMD_STD(SD_CMD25), SD_CMD_TIMEOUT_MS)) {
 		sd_reset_data_logic();
 		return false;
 	}
@@ -423,37 +379,23 @@ bool sd_write_multi(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors)
 	R32_EMMC_BLOCK_CFG = (SD_SECTOR_SIZE << 16) | num_sectors;
 
 	uint64_t data_deadline = bsp_get_tick();
-	SD_PROF_START(data_start);
-	SD_PROF_START(wait_start);
 	while (1) {
 		uint16_t fg = R16_EMMC_INT_FG;
 		if ((fg & SD_ERROR_FLAGS) || sd_timed_out(data_deadline, SD_DATA_TIMEOUT_MS)) {
-			SD_PROF_ADD(data, data_start);
-			SD_PROF_INC(data_errors, 1);
 			sd_reset_data_logic();
 			return false;
 		}
 		if (fg & RB_EMMC_IF_BKGAP) {
-			SD_PROF_ADD(bkgap_wait, wait_start);
-			SD_PROF_INC(bkgaps, 1);
 			/* CH569 resumes the next CMD25 block when RESPONSE3 (EMMC_WRITE_CONT) is written. */
 			R32_EMMC_RESPONSE3 = 0;
 			R16_EMMC_INT_FG = RB_EMMC_IF_BKGAP;
 			data_deadline = bsp_get_tick();
-			SD_PROF_RESET(wait_start);
 		} else if (fg & RB_EMMC_IF_TRANDONE) {
-			SD_PROF_ADD(trandone_wait, wait_start);
 			break;
 		}
 	}
-	SD_PROF_ADD(data, data_start);
 
-	SD_PROF_START(cmd12_start);
-	bool cmd12_ok = sd_send_cmd(0, SD_CMD_R1B(SD_CMD12), SD_CMD_TIMEOUT_MS);
-	SD_PROF_ADD(cmd12, cmd12_start);
-	SD_PROF_INC(done_sectors, (uint16_t)R32_EMMC_STATUS);
-	if (!cmd12_ok) {
-		SD_PROF_INC(cmd12_errors, 1);
+	if (!sd_send_cmd(0, SD_CMD_R1B(SD_CMD12), SD_CMD_TIMEOUT_MS)) {
 		sd_reset_data_logic();
 		return false;
 	}

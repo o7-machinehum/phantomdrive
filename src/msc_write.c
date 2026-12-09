@@ -5,21 +5,11 @@
 #include "bot.h"
 #include "phantomdrive.h"
 #include "sd.h"
-#include "write_profile.h"
 #include "CH56x_usb20_devbulk.h"
 #include <stdbool.h>
 #include <string.h>
 
 #define WRITE_DAT0_TIMEOUT_MS 2000U
-
-static bool write_chunk_to_sd(uint8_t *buf, uint32_t write_lba, uint16_t chunk_sectors)
-{
-    uint32_t prof_start = write_profile_now();
-    bool ok = sd_write_multi(write_lba, buf, chunk_sectors);
-
-    write_profile_add_sd(prof_start);
-    return ok;
-}
 
 static uint8_t *alternate_write_buf(uint8_t *buf)
 {
@@ -30,7 +20,6 @@ static void receive_chunk_usb2(uint8_t *buf, uint16_t chunk_sectors,
                                bool *first_packet)
 {
     uint16_t sectors_received = 0;
-    uint32_t prof_start = write_profile_now();
 
     R8_USB_INT_FG = RB_USB_IF_TRANSFER;
 
@@ -54,37 +43,18 @@ static void receive_chunk_usb2(uint8_t *buf, uint16_t chunk_sectors,
         R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_NAK;
         sectors_received++;
     }
-
-    write_profile_add_usb(prof_start);
 }
 
 static bool write_received_chunk(uint8_t *buf, uint32_t lba, uint16_t chunk_sectors)
 {
     uint32_t physical_lba = compute_physical_lba(lba);
-    uint32_t prof_start = write_profile_now();
 
-    write_profile_count_chunk();
-
-    if (phantomdrive_is_locked()) {
+    if (phantomdrive_is_locked())
         phantomdrive_snoop_write(buf, (uint32_t)chunk_sectors * SECTOR_SIZE, lba);
-    }
-
-    write_profile_add_snoop(prof_start);
-    if (!phantomdrive_is_locked()) {
-        prof_start = write_profile_now();
+    else
         phantomdrive_encrypt_buf(buf, physical_lba, chunk_sectors);
-        write_profile_add_crypt(prof_start);
-    }
-    return write_chunk_to_sd(buf, physical_lba, chunk_sectors);
-}
 
-static bool wait_dat0_ready(void)
-{
-    uint32_t prof_start = write_profile_now();
-    bool ok = sd_wait_ready(WRITE_DAT0_TIMEOUT_MS);
-
-    write_profile_add_dat0(prof_start);
-    return ok;
+    return sd_write_multi(physical_lba, buf, chunk_sectors);
 }
 
 static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
@@ -119,7 +89,7 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
             lba += chunk_sectors;
             sectors_left -= chunk_sectors;
             if (sectors_left == 0) {
-                if (!wait_dat0_ready())
+                if (!sd_wait_ready(WRITE_DAT0_TIMEOUT_MS))
                     bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
                 break;
             }
@@ -127,7 +97,7 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
             buf = alternate_write_buf(buf);
             chunk_sectors = (sectors_left > buf_sectors) ? buf_sectors : sectors_left;
             receive_chunk_usb2(buf, chunk_sectors, &first_packet);
-            if (!wait_dat0_ready()) {
+            if (!sd_wait_ready(WRITE_DAT0_TIMEOUT_MS)) {
                 bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
                 break;
             }
@@ -148,11 +118,7 @@ void msc_write_sectors(void)
 
     g_bot.transfer_bytes_left = 0;
 
-    write_profile_reset(total_sectors);
-
     write_stream_usb2(total_sectors, lba);
-
-    write_profile_log();
 
     bot_send_csw();
 }

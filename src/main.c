@@ -11,16 +11,14 @@
 #include "sd.h"
 #include "phantomdrive.h"
 #include "unlock_file.h"
-#include "crypto.h"
 
 #undef FREQ_SYS
 #define FREQ_SYS (120000000)
 
 #if(defined DEBUG)
 #define UART1_BAUD (115200)
-#endif
-
 debug_log_buf_t log_buf;
+#endif
 
 #define FLASH_ROMA_UID_ADDR (0x77fe4)
 usb_descriptor_serial_number_t unique_id;
@@ -40,9 +38,9 @@ int main()
 {
 	bsp_gpio_init();
 	bsp_init(FREQ_SYS);
-	log_init(&log_buf);
 
 #if(defined DEBUG)
+	log_init(&log_buf);
 	UART1_init(UART1_BAUD, FREQ_SYS);
 #endif
 	cprintf("\n\r");
@@ -85,10 +83,13 @@ int main()
 
 __attribute__((interrupt("WCH-Interrupt-fast"))) void HardFault_Handler(void)
 {
+#if(defined DEBUG)
 	printf("HardFault\r\n");
 	printf(" SP=0x%08X\r\n", __get_SP());
 	printf(" MIE=0x%08X\r\n", __get_MIE());
 	printf(" MSTATUS=0x%08X\r\n", __get_MSTATUS());
 	printf(" MCAUSE=0x%08X\r\n", __get_MCAUSE());
 	bsp_wait_ms_delay(1);
+#endif
+	while(1) {}
 }

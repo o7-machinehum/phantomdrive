@@ -46,7 +46,18 @@ RVMSIS_SRCS = $(wildcard $(RVMSIS_DIR)/*.c)
 OBJS       += $(patsubst $(RVMSIS_DIR)/%.c,$(BUILD_DIR)/%.o,$(RVMSIS_SRCS))
 
 DRV_DIR   = ./wch-ch56x-bsp/drv
-DRV_SRCS  = $(filter-out $(DRV_DIR)/CH56x_emmc.c,$(wildcard $(DRV_DIR)/*.c))
+DRV_SRCS  = \
+  $(DRV_DIR)/CH56x_bsp.c \
+  $(DRV_DIR)/CH56x_clk.c \
+  $(DRV_DIR)/CH56x_ecdc.c \
+  $(DRV_DIR)/CH56x_flash.c \
+  $(DRV_DIR)/CH56x_gpio.c \
+  $(DRV_DIR)/CH56x_sys.c
+ifeq ($(UART),1)
+DRV_SRCS += \
+  $(DRV_DIR)/CH56x_debug_log.c \
+  $(DRV_DIR)/CH56x_uart.c
+endif
 OBJS     += $(patsubst $(DRV_DIR)/%.c,$(BUILD_DIR)/%.o,$(DRV_SRCS))
 
 BOARD_DIR   = ./wch-ch56x-bsp/board
@@ -113,7 +124,6 @@ $(BUILD_DIR)/startup_CH56x.o: ./wch-ch56x-bsp/startup/startup_CH56x.S | $$(@D)/.
 	@echo ' '
 
 $(BUILD_DIR)/%.o: ./src/%.c | $$(@D)/.
-	@echo $(OBJS)
 	@echo 'Building file: $<'
 	$(COMPILER_PREFIX)-gcc $(C_OPTS) -c -o "$@" "$<"
 	@echo ' '
