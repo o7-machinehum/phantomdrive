@@ -181,14 +181,20 @@ bool unlock_file_delete(const char *path)
         return false;
     }
 
-    FRESULT write_result = f_write(&file, blank, (UINT)size, &bytes_written);
-    /* Close flushes the overwritten data before unlink frees its clusters. */
+    FRESULT result = f_write(&file, blank, (UINT)size, &bytes_written);
+    if (result == FR_OK && bytes_written != size)
+        result = FR_DISK_ERR;
+    /* Flush the zeroed data sector before truncating frees the cluster chain. */
+    if (result == FR_OK)
+        result = f_sync(&file);
+    /* Truncate to 0 so DIR_FileSize and start cluster are zeroed before unlink. */
+    if (result == FR_OK)
+        result = f_lseek(&file, 0);
+    if (result == FR_OK)
+        result = f_truncate(&file);
+
     FRESULT close_result = f_close(&file);
-    if (write_result != FR_OK)
-        return false;
-    if (bytes_written != size)
-        return false;
-    if (close_result != FR_OK)
+    if (result != FR_OK || close_result != FR_OK)
         return false;
 
     return f_unlink(path) == FR_OK;
