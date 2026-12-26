@@ -49,6 +49,7 @@
 #define SD_CMD_R1B(idx)             (RB_EMMC_CKIDX | RB_EMMC_CKCRC | SD_RESP_R1B | (idx))
 
 #define SD_INIT_CLK_DIV             0x1FU /* 480 MHz / 31 / 64 ~= 242 kHz */
+#define SD_INIT_GAP_US              40U   /* At least 8 clocks at 242 kHz */
 #define SD_DEFAULT_SPEED_CLK_DIV    20U   /* 480 MHz / 20 = 24 MHz */
 #define SD_HIGH_SPEED_CLK_DIV       10U   /* 480 MHz / 10 = 48 MHz */
 
@@ -98,6 +99,11 @@ static __attribute__((noinline)) bool sd_wait_flags(uint16_t flags, uint32_t tim
 			return false;
 		if ((fg & flags) == flags) {
 			R16_EMMC_INT_FG = flags;
+			/* At the init clock, reloading CMD_SET immediately after CMDDONE
+			 * can trip REIDX_ER before the next response arrives. Also give
+			 * CMD6 its trailing clocks before raising the bus speed. */
+			if (!(R16_EMMC_CLK_DIV & RB_EMMC_CLKMode))
+				mDelayuS(SD_INIT_GAP_US);
 			return true;
 		}
 		if (sd_timed_out(start, timeout_ms))
@@ -184,7 +190,6 @@ static bool sd_read_ocr(void)
 			mDelaymS(20);
 			continue;
 		}
-		mDelayuS(2);
 
 		/* ACMD41: HCS=1 + 3.2-3.4V window; R3 has no CRC/index check. */
 		if (sd_send_cmd(0x40FF8000U, SD_RESP_48 | SD_CMD41, SD_CMD_TIMEOUT_MS)) {
@@ -245,7 +250,6 @@ static bool sd_enable_high_speed(void)
 		return false;
 	}
 
-	mDelayuS(2);
 	log_printf("SD: high-speed mode enabled\r\n");
 	return true;
 }
