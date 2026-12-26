@@ -31,8 +31,12 @@ bool sd_wait_ready(uint32_t timeout_ms);
 bool sd_read_one(uint32_t lba, uint8_t *dma_buf, uint32_t timeout_ms);
 bool sd_write_one(uint32_t lba, const uint8_t *dma_buf, uint32_t timeout_ms);
 
-/* Multi-sector ACMD23 + CMD25 + CMD12 write (caller waits on sd_wait_ready). */
-bool sd_write_multi(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors);
+/* The first sector starts CMD25. Supply each subsequent sector at a gap,
+ * then wait for the last one to finish before stopping the stream. */
+bool sd_write_stream_start(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors);
+bool sd_write_stream_wait_gap(void);
+void sd_write_stream_next(const uint8_t *dma_buf);
+bool sd_write_stream_finish(void);
 
 /* Streaming CMD18 read with AUTOGAPSTOP for USB/SD pipelining. */
 bool sd_read_stream_start(uint32_t lba, uint8_t *dma_buf, uint16_t num_sectors);
@@ -40,6 +44,8 @@ sd_stream_event_t sd_read_stream_poll(void);
 void sd_read_stream_ack_gap(uint8_t *next_dma_buf, bool release_gap);
 void sd_read_stream_release_gap(void);
 void sd_read_stream_ack_done(void);
-bool sd_read_stream_stop(bool had_error);
+
+/* Stop either CMD18 or CMD25, including after a transfer error. */
+bool sd_stream_stop(bool had_error);
 
 #endif /* SD_H_ */

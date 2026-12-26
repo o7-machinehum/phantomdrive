@@ -6,7 +6,7 @@
  *
  * Data transfers:
  *   - Single-sector CMD17 / CMD24 (used by FatFs unlock-file I/O)
- *   - Multi-sector ACMD23 + CMD25 + CMD12 write (used by MSC WRITE10)
+ *   - Streaming CMD25 + CMD12 write (used by MSC WRITE10)
  *   - Streaming CMD18 + AUTOGAPSTOP + CMD12 read (used by MSC READ10)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -33,7 +33,6 @@
 #define SD_CMD12                    12U
 #define SD_CMD17                    17U
 #define SD_CMD18                    18U
-#define SD_CMD23                    23U
 #define SD_CMD24                    24U
 #define SD_CMD25                    25U
 #define SD_CMD41                    41U
@@ -360,18 +359,15 @@ bool sd_write_one(uint32_t lba, const uint8_t *dma_buf, uint32_t timeout_ms)
 	return true;
 }
 
-bool sd_write_multi(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors)
+bool sd_write_stream_start(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors)
 {
-	if (num_sectors == 0)
-		return true;
-
-	if (lba >= sd_sectors || num_sectors > sd_sectors - lba)
+	if (num_sectors == 0 || lba >= sd_sectors || num_sectors > sd_sectors - lba)
+		return false;
+	if (!sd_wait_ready(SD_DATA_TIMEOUT_MS))
 		return false;
 
-	/* Best-effort ACMD23 pre-erase hint for multi-block writes. */
-	if (num_sectors > 1)
-		(void)sd_send_app_cmd(sd_rca, num_sectors, SD_CMD_STD(SD_CMD23), SD_CMD_TIMEOUT_MS);
-
+	/* One CMD25 spans the host request. Do not pre-erase sectors that
+	 * have not arrived from USB in case the host aborts the transfer. */
 	if (!sd_send_cmd(lba, SD_CMD_STD(SD_CMD25), SD_CMD_TIMEOUT_MS)) {
 		sd_reset_data_logic();
 		return false;
@@ -381,32 +377,25 @@ bool sd_write_multi(uint32_t lba, const uint8_t *dma_buf, uint16_t num_sectors)
 	R32_EMMC_TRAN_MODE = RB_EMMC_DMA_DIR;
 	R32_EMMC_DMA_BEG1 = (uint32_t)dma_buf;
 	R32_EMMC_BLOCK_CFG = (SD_SECTOR_SIZE << 16) | num_sectors;
-
-	uint64_t data_deadline = bsp_get_tick();
-	while (1) {
-		uint16_t fg = R16_EMMC_INT_FG;
-		if ((fg & SD_ERROR_FLAGS) || sd_timed_out(data_deadline, SD_DATA_TIMEOUT_MS)) {
-			sd_reset_data_logic();
-			return false;
-		}
-		if (fg & RB_EMMC_IF_BKGAP) {
-			/* CH569 resumes the next CMD25 block when RESPONSE3 (EMMC_WRITE_CONT) is written. */
-			R32_EMMC_RESPONSE3 = 0;
-			R16_EMMC_INT_FG = RB_EMMC_IF_BKGAP;
-			data_deadline = bsp_get_tick();
-		} else if (fg & RB_EMMC_IF_TRANDONE) {
-			break;
-		}
-	}
-
-	if (!sd_send_cmd(0, SD_CMD_R1B(SD_CMD12), SD_CMD_TIMEOUT_MS)) {
-		sd_reset_data_logic();
-		return false;
-	}
-
-	R32_EMMC_TRAN_MODE = 0;
-	R16_EMMC_INT_FG = 0xffff;
 	return true;
+}
+
+bool sd_write_stream_wait_gap(void)
+{
+	return sd_wait_flags(RB_EMMC_IF_BKGAP, SD_DATA_TIMEOUT_MS);
+}
+
+void sd_write_stream_next(const uint8_t *dma_buf)
+{
+	/* Writing DMA_BEG1 at a block gap both selects the next buffer
+	 * and continues CMD25, including when the ring wraps. */
+	__asm__ volatile("fence" ::: "memory");
+	R32_EMMC_DMA_BEG1 = (uint32_t)dma_buf;
+}
+
+bool sd_write_stream_finish(void)
+{
+	return sd_wait_flags(RB_EMMC_IF_TRANDONE, SD_DATA_TIMEOUT_MS);
 }
 
 bool sd_read_stream_start(uint32_t lba, uint8_t *dma_buf, uint16_t num_sectors)
@@ -459,7 +448,7 @@ void sd_read_stream_ack_done(void)
 	R16_EMMC_INT_FG = RB_EMMC_IF_TRANDONE | RB_EMMC_IF_CMDDONE;
 }
 
-bool sd_read_stream_stop(bool had_error)
+bool sd_stream_stop(bool had_error)
 {
 	if (had_error)
 		sd_reset_data_logic();

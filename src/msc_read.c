@@ -8,27 +8,17 @@
 #include "CH56x_usb20_devbulk.h"
 #include <stdbool.h>
 
-#define READ_RING_SECTORS (UDISK_BUF_SIZE / SECTOR_SIZE)
-
-/*
-  READ10 ring buffer: UDisk_In_Buf, 60 slots x 512 bytes
-
-            USB sends older ready slot
-                      |
-                      v
-  +--------+--------+--------+-------------+-------------+
-  | slot 0 | slot 1 | slot 2 | slot 3      | slot 4      |
-  | sent   | USB TX | ready  | decrypt now | SD fills    | ...
-  +--------+--------+--------+-------------+-------------+
-             ^        ^          ^              ^
-             |        |          |              |
-          usb_slot    |      completed_slot   sd_slot
-                      |
-               decrypted and waiting
-*/
-
+/* The DMA ring has three cursors. SD owns the next free slot, the
+ * unlocked path keeps at most one completed sector pending for AES,
+ * and USB may still be transmitting the last queued packet.
+ *
+ *     USB in flight | ready for USB | pending AES | SD filling
+ *                   ^               ^             ^
+ *                usb_done         ready        sd_done
+ */
 typedef struct {
-    uint16_t sd_done;  /* Count of sectors SD DMA has written into RAM */
+    uint16_t sd_done;  /* Number of completed SD reads */
+    uint16_t ready;    /* Decrypted sectors available to USB */
     uint16_t usb_done; /* Count of sectors queued to USB for TX */
     uint8_t sd_slot;   /* Next ring slot filled by SD DMA: UDisk_In_Buf + sd_slot * 512 */
     uint8_t usb_slot;  /* Next ring slot sent by USB TX: UDisk_In_Buf + usb_slot * 512 */
@@ -39,7 +29,7 @@ typedef struct {
 static inline uint8_t next_read_ring_slot(uint8_t slot)
 {
     slot++;
-    if (slot == READ_RING_SECTORS)
+    if (slot == UDISK_BUF_SECTORS)
         slot = 0;
     return slot;
 }
@@ -49,14 +39,9 @@ static inline uint8_t *read_ring_slot(uint8_t slot)
     return UDisk_In_Buf + slot * SECTOR_SIZE;
 }
 
-static inline bool read_pipe_has_safe_usb_sector(const read_pipe_t *pipe)
-{
-    return pipe->sd_done > 1 && pipe->usb_done < pipe->sd_done - 1;
-}
-
 static inline bool read_pipe_has_space_for_sd(const read_pipe_t *pipe)
 {
-    return (pipe->sd_done - pipe->usb_done) < (READ_RING_SECTORS - 2);
+    return (unsigned)(pipe->sd_done - pipe->usb_done) < (UDISK_BUF_SECTORS - 2);
 }
 
 static void queue_usb_read_sector(uint8_t send_slot)
@@ -105,8 +90,8 @@ static bool read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
         if (usb_tx_done)
             R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_NAK;
 
-        /* USB sends one sector behind SD so it never sees the sector being filled. */
-        if (read_pipe_has_safe_usb_sector(&pipe) &&
+        /* Only completed and decrypted sectors can reach USB. */
+        if (pipe.usb_done < pipe.ready &&
             (usb_tx_done || pipe.usb_first_packet)) {
             uint8_t send_slot = pipe.usb_slot;
 
@@ -127,35 +112,53 @@ static bool read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
             R8_USB_INT_FG = RB_USB_IF_SETUOACT;
 
         sd_stream_event_t ev = sd_read_stream_poll();
-        if (ev == SD_STREAM_BLOCK_GAP) {
-            uint8_t *completed_sector = read_ring_slot(pipe.sd_slot);
-
-            if (decrypt)
-                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.sd_done, 1);
-
-            pipe.sd_done++;
-            pipe.sd_slot = next_read_ring_slot(pipe.sd_slot);
-
-            bool has_space = read_pipe_has_space_for_sd(&pipe);
-            pipe.sd_paused_for_usb_buffer = !has_space;
-            sd_read_stream_ack_gap(read_ring_slot(pipe.sd_slot), has_space);
-        } else if (ev == SD_STREAM_DONE) {
-            uint8_t *completed_sector = read_ring_slot(pipe.sd_slot);
-
-            if (decrypt)
-                phantomdrive_decrypt_buf(completed_sector, actual_lba + pipe.sd_done, 1);
-
-            sd_read_stream_ack_done();
-            pipe.sd_done++;
-            break;
-        } else if (ev == SD_STREAM_ERROR) {
+        if (ev == SD_STREAM_ERROR) {
             had_error = true;
             break;
         }
+        if (ev == SD_STREAM_NONE)
+            continue;
+
+        uint8_t slot = pipe.sd_slot;
+        bool last = ev == SD_STREAM_DONE || slot == UDISK_BUF_SECTORS - 1;
+
+        /* Only AES uses the same DMA path as the card. At this gap,
+         * run AES on the sector prepared during the last SD read. */
+        if (decrypt) {
+            if (slot == 0)
+                phantomdrive_xts_prepare(actual_lba + pipe.sd_done, preqnum - pipe.sd_done);
+            else
+                phantomdrive_xts_aes(read_ring_slot(slot - 1), false);
+            if (last) {
+                phantomdrive_xts_xor(read_ring_slot(slot), slot);
+                phantomdrive_xts_aes(read_ring_slot(slot), false);
+            }
+        }
+
+        pipe.sd_done++;
+        pipe.sd_slot = next_read_ring_slot(slot);
+        if (ev == SD_STREAM_BLOCK_GAP) {
+            bool has_space = read_pipe_has_space_for_sd(&pipe);
+            pipe.sd_paused_for_usb_buffer = !has_space;
+            sd_read_stream_ack_gap(read_ring_slot(pipe.sd_slot), has_space);
+        } else {
+            sd_read_stream_ack_done();
+        }
+
+        /* While SD fills the next slot, finish the preceding sector and
+         * prepare this one. Drain the final slot before reusing tweaks. */
+        if (decrypt) {
+            if (slot != 0)
+                phantomdrive_xts_xor(read_ring_slot(slot - 1), slot - 1);
+            phantomdrive_xts_xor(read_ring_slot(slot), slot);
+        }
+        pipe.ready = pipe.sd_done - (decrypt && !last);
+        if (ev == SD_STREAM_DONE)
+            break;
     }
 
     /* Drain remaining USB sends after SD read completes */
-    while (!had_error && pipe.usb_done < pipe.sd_done)
+    while (!had_error && pipe.usb_done < pipe.ready)
     {
         bool usb_tx_done = R8_USB_INT_FG & RB_USB_IF_TRANSFER;
 
@@ -184,7 +187,7 @@ static bool read_stream_usb2(uint32_t actual_lba, uint16_t preqnum)
         R8_UEP1_TX_CTRL = (R8_UEP1_TX_CTRL & ~RB_UEP_TRES_MASK) | UEP_T_RES_NAK;
     }
 
-    if (!sd_read_stream_stop(had_error))
+    if (!sd_stream_stop(had_error))
         had_error = true;
 
 cleanup:

@@ -17,6 +17,7 @@
 #define CSW_SIZE                13U
 /* Two 30 KiB buffers leave room for USB and SD DMA within 64 KiB RAMX. */
 #define UDISK_BUF_SIZE          (1024U * 30U)  /* 30 KiB = 60 sectors */
+#define UDISK_BUF_SECTORS       (UDISK_BUF_SIZE / SECTOR_SIZE)
 
 /* SCSI Sense Keys / ASC */
 #define SENSE_KEY_NO_ERROR          0x00U

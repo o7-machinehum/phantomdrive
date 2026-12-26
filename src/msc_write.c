@@ -11,59 +11,37 @@
 
 #define WRITE_DAT0_TIMEOUT_MS 2000U
 
-static uint8_t *alternate_write_buf(uint8_t *buf)
+static void receive_sector_usb2(uint8_t *buf)
 {
-    return (buf == UDisk_Out_Buf) ? UDisk_In_Buf : UDisk_Out_Buf;
+    R32_UEP1_RX_DMA = (uint32_t)buf;
+    __asm__ volatile("fence" ::: "memory");
+    R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_ACK;
 }
 
-static void receive_chunk_usb2(uint8_t *buf, uint16_t chunk_sectors,
-                               bool *first_packet)
+static bool wait_for_sector_usb2(void)
 {
-    uint16_t sectors_received = 0;
+    while (!(R8_USB_INT_FG & RB_USB_IF_TRANSFER)) {
+        if (R8_USB_INT_FG & RB_USB_IF_BUSRST)
+            return false;
+        if (R8_USB_INT_FG & RB_USB_IF_SETUOACT)
+            R8_USB_INT_FG = RB_USB_IF_SETUOACT;
+    }
 
+    /* INT_BUSY keeps the endpoint busy until the transfer flag is cleared. */
+    R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_NAK;
     R8_USB_INT_FG = RB_USB_IF_TRANSFER;
-
-    if (*first_packet) {
-        memcpy(buf, endp1Rbuff, SECTOR_SIZE);
-        sectors_received = 1;
-        *first_packet = false;
-    }
-
-    while (sectors_received < chunk_sectors) {
-        R32_UEP1_RX_DMA = (uint32_t)(buf + sectors_received * SECTOR_SIZE);
-        __asm__ volatile("fence" ::: "memory");
-        R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_ACK;
-
-        while (!(R8_USB_INT_FG & RB_USB_IF_TRANSFER)) {
-            if (R8_USB_INT_FG & RB_USB_IF_SETUOACT)
-                R8_USB_INT_FG = RB_USB_IF_SETUOACT;
-        }
-
-        R8_USB_INT_FG = RB_USB_IF_TRANSFER;
-        R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_NAK;
-        sectors_received++;
-    }
-}
-
-static bool write_received_chunk(uint8_t *buf, uint32_t lba, uint16_t chunk_sectors)
-{
-    uint32_t physical_lba = compute_physical_lba(lba);
-
-    if (phantomdrive_is_locked())
-        phantomdrive_snoop_write(buf, (uint32_t)chunk_sectors * SECTOR_SIZE, lba);
-    else
-        phantomdrive_encrypt_buf(buf, physical_lba, chunk_sectors);
-
-    return sd_write_multi(physical_lba, buf, chunk_sectors);
+    __asm__ volatile("fence" ::: "memory");
+    return R16_USB_RX_LEN == SECTOR_SIZE;
 }
 
 static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
 {
-    uint16_t sectors_left = total_sectors;
-    uint16_t buf_sectors = UDISK_BUF_SIZE / SECTOR_SIZE;
-    uint16_t chunk_sectors;
-    uint8_t *buf = UDisk_Out_Buf;
-    bool first_packet = true;
+    bool encrypt = !phantomdrive_is_locked();
+    uint32_t physical_lba = compute_physical_lba(lba);
+    uint16_t sent = 0;
+    uint16_t received = 1;
+    uint16_t slot = 0;
+    bool ok = true;
 
     uint8_t uep0rxsave = R8_UEP0_RX_CTRL;
     uint8_t uep0txsave = R8_UEP0_TX_CTRL;
@@ -73,42 +51,74 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
     R8_UEP1_RX_CTRL |= RB_UEP_R_AUTOTOG;
     R8_USB_INT_FG = RB_USB_IF_TRANSFER;
 
-    if (sectors_left > 0) {
-        chunk_sectors = (sectors_left > buf_sectors) ? buf_sectors : sectors_left;
-        receive_chunk_usb2(buf, chunk_sectors, &first_packet);
+    /* The interrupt handler has already received the first sector. */
+    memcpy(UDisk_Out_Buf, endp1Rbuff, SECTOR_SIZE);
+    while (sent < total_sectors) {
+        uint8_t *sector = UDisk_Out_Buf + slot * SECTOR_SIZE;
+        uint16_t next = (slot + 1 == UDISK_BUF_SECTORS) ? 0 : slot + 1;
 
-        while (sectors_left > 0) {
-            if (!write_received_chunk(buf, lba, chunk_sectors)) {
-                bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
-                g_bot.residue = (uint32_t)sectors_left * SECTOR_SIZE;
-                if (sectors_left > chunk_sectors)
-                    R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_STALL;
+        if (sent) {
+            if (!wait_for_sector_usb2()) {
+                ok = false;
                 break;
             }
+            received++;
+        }
 
-            lba += chunk_sectors;
-            sectors_left -= chunk_sectors;
-            if (sectors_left == 0) {
-                if (!sd_wait_ready(WRITE_DAT0_TIMEOUT_MS))
-                    bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
-                break;
-            }
+        /* Three disjoint slots: SD writes the previous encrypted sector,
+         * the CPU prepares this one, and USB receives the next one. */
+        if (received < total_sectors)
+            receive_sector_usb2(UDisk_Out_Buf + next * SECTOR_SIZE);
 
-            buf = alternate_write_buf(buf);
-            chunk_sectors = (sectors_left > buf_sectors) ? buf_sectors : sectors_left;
-            receive_chunk_usb2(buf, chunk_sectors, &first_packet);
-            if (!sd_wait_ready(WRITE_DAT0_TIMEOUT_MS)) {
-                bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
-                break;
+        if (!encrypt)
+            phantomdrive_snoop_write(sector, SECTOR_SIZE, lba + sent);
+        else if (slot != 0)
+            phantomdrive_xts_xor(sector, slot);
+
+        if (sent && !sd_write_stream_wait_gap()) {
+            ok = false;
+            break;
+        }
+        if (encrypt) {
+            if (slot == 0) {
+                phantomdrive_xts_prepare(physical_lba + sent, total_sectors - sent);
+                phantomdrive_xts_xor(sector, slot);
             }
+            phantomdrive_xts_aes(sector, true);
+            phantomdrive_xts_xor(sector, slot);
+        }
+
+        if (sent == 0)
+            ok = sd_write_stream_start(physical_lba, sector, total_sectors);
+        else
+            sd_write_stream_next(sector);
+        if (!ok)
+            break;
+        sent++;
+        slot = next;
+    }
+
+    if (sent) {
+        if (ok)
+            ok = sd_write_stream_finish();
+        if (!sd_stream_stop(!ok) || !sd_wait_ready(WRITE_DAT0_TIMEOUT_MS))
+            ok = false;
+    }
+    if (!ok) {
+        bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
+        /* The last block handed to SD has not been confirmed. */
+        g_bot.residue = (uint32_t)(total_sectors - (sent ? sent - 1 : 0)) * SECTOR_SIZE;
+        if (received < total_sectors) {
+            R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_STALL;
+            R8_USB_INT_FG = RB_USB_IF_TRANSFER;
         }
     }
 
     R32_UEP1_RX_DMA = (uint32_t)(uint8_t *)endp1Rbuff;
     R8_UEP1_RX_CTRL &= ~RB_UEP_R_AUTOTOG;
-    PFIC_EnableIRQ(USBHS_IRQn);
     R8_UEP0_TX_CTRL = uep0txsave;
     R8_UEP0_RX_CTRL = uep0rxsave;
+    PFIC_EnableIRQ(USBHS_IRQn);
 }
 
 void msc_write_sectors(void)

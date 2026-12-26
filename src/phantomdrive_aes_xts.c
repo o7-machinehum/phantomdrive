@@ -10,9 +10,7 @@ typedef struct {
 	uint32_t w[4];
 } xts_block_t;
 
-#define XTS_MAX_BATCH_SECTORS (UDISK_BUF_SIZE / SECTOR_SIZE)
-
-static xts_block_t xts_tweaks[XTS_MAX_BATCH_SECTORS];
+static xts_block_t xts_tweaks[UDISK_BUF_SECTORS];
 
 static void xts_normalize_tweak(xts_block_t *tweak)
 {
@@ -78,47 +76,25 @@ static void xts_make_tweaks(uint32_t sd_lba, uint16_t num_sectors)
 	}
 }
 
-static void phantomdrive_xts_buf(uint8_t *buf, uint32_t sd_lba,
-                                 uint16_t num_sectors, uint8_t ecdc_mode)
+void phantomdrive_xts_prepare(uint32_t sd_lba, uint16_t remaining)
 {
-	if (num_sectors == 0)
-		return;
+	uint16_t count = remaining < UDISK_BUF_SECTORS ? remaining : UDISK_BUF_SECTORS;
+	xts_make_tweaks(sd_lba, count);
 
-	while (num_sectors) {
-		uint16_t batch = num_sectors;
-		if (batch > XTS_MAX_BATCH_SECTORS)
-			batch = XTS_MAX_BATCH_SECTORS;
+	ECDC_Init(MODE_AES_ECB, ECDCCLK_240MHZ, KEYLENGTH_256BIT,
+	          (puint32_t)xts_data_key, 0);
+}
 
-		xts_make_tweaks(sd_lba, batch);
+void phantomdrive_xts_xor(uint8_t *sector, uint16_t slot)
+{
+	xts_xor_sector(sector, &xts_tweaks[slot]);
+}
 
-		for (uint16_t i = 0; i < batch; i++)
-			xts_xor_sector(buf + i * SECTOR_SIZE, &xts_tweaks[i]);
-
-		ECDC_Init(MODE_AES_ECB, ECDCCLK_240MHZ, KEYLENGTH_256BIT,
-		          (puint32_t)xts_data_key, 0);
-		/* This RAMX byte order, combined with the normalized tweak above,
-		 * is the XTS layout verified by the OpenSSL disk test. */
-		ECDC_Excute(ecdc_mode, MODE_LITTLE_ENDIAN);
-		ECDC_SelfDMA((uint32_t)buf, ((uint32_t)batch * SECTOR_SIZE) / 16);
-
-		for (uint16_t i = 0; i < batch; i++)
-			xts_xor_sector(buf + i * SECTOR_SIZE, &xts_tweaks[i]);
-
-		buf += (uint32_t)batch * SECTOR_SIZE;
-		sd_lba += batch;
-		num_sectors -= batch;
-	}
-
-	/* Disable ECDC so subsequent eMMC DMA isn't double-encrypted */
+void phantomdrive_xts_aes(uint8_t *sector, bool write)
+{
+	/* The CH569 shares the ECDC data path with SD. Only run self-DMA
+	 * at a block boundary and disconnect it before resuming SD. */
+	ECDC_Excute(write ? SELFDMA_ENCRY : SELFDMA_DECRY, MODE_LITTLE_ENDIAN);
+	ECDC_SelfDMA((uint32_t)sector, SECTOR_SIZE / 16);
 	phantomdrive_ecdc_disable_data_path();
-}
-
-void phantomdrive_encrypt_buf(uint8_t *buf, uint32_t sd_lba, uint16_t num_sectors)
-{
-	phantomdrive_xts_buf(buf, sd_lba, num_sectors, SELFDMA_ENCRY);
-}
-
-void phantomdrive_decrypt_buf(uint8_t *buf, uint32_t sd_lba, uint16_t num_sectors)
-{
-	phantomdrive_xts_buf(buf, sd_lba, num_sectors, SELFDMA_DECRY);
 }
