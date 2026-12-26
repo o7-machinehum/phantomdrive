@@ -43,18 +43,36 @@ static void xts_mul_alpha(xts_block_t *tweak)
 		tweak->w[0] ^= 0x87;
 }
 
-static void xts_xor_sector(uint8_t *sector, const xts_block_t *initial_tweak)
+/* Only one sector at a time is between the two XTS XOR passes. Keep
+ * its expanded tweaks in CPU RAM so the second pass is just an XOR. */
+static uint32_t xts_mask[SECTOR_SIZE / sizeof(uint32_t)];
+
+void phantomdrive_xts_begin(uint8_t *restrict sector, uint16_t slot)
 {
-	xts_block_t tweak = *initial_tweak;
+	xts_block_t tweak = xts_tweaks[slot];
 	uint32_t *word = (uint32_t *)sector;
+	uint32_t *mask = xts_mask;
 
 	for (size_t block = 0; block < SECTOR_SIZE / 16; block++) {
-		word[0] ^= tweak.w[0];
-		word[1] ^= tweak.w[1];
-		word[2] ^= tweak.w[2];
-		word[3] ^= tweak.w[3];
+		for (size_t i = 0; i < 4; i++) {
+			mask[i] = tweak.w[i];
+			word[i] ^= tweak.w[i];
+		}
 		word += 4;
+		mask += 4;
 		xts_mul_alpha(&tweak);
+	}
+}
+
+void phantomdrive_xts_finish(uint8_t *restrict sector)
+{
+	uint32_t *word = (uint32_t *)sector;
+
+	for (size_t i = 0; i < SECTOR_SIZE / sizeof(*word); i += 4) {
+		word[i]     ^= xts_mask[i];
+		word[i + 1] ^= xts_mask[i + 1];
+		word[i + 2] ^= xts_mask[i + 2];
+		word[i + 3] ^= xts_mask[i + 3];
 	}
 }
 
@@ -83,11 +101,6 @@ void phantomdrive_xts_prepare(uint32_t sd_lba, uint16_t remaining)
 
 	ECDC_Init(MODE_AES_ECB, ECDCCLK_240MHZ, KEYLENGTH_256BIT,
 	          (puint32_t)xts_data_key, 0);
-}
-
-void phantomdrive_xts_xor(uint8_t *sector, uint16_t slot)
-{
-	xts_xor_sector(sector, &xts_tweaks[slot]);
 }
 
 void phantomdrive_xts_aes(uint8_t *sector, bool write)

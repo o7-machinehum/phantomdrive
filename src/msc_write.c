@@ -39,7 +39,8 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
     bool encrypt = !phantomdrive_is_locked();
     uint32_t physical_lba = compute_physical_lba(lba);
     uint16_t sent = 0;
-    uint16_t received = 1;
+    uint16_t received = 0;
+    uint8_t *pending = NULL;
     uint16_t slot = 0;
     bool ok = true;
 
@@ -57,44 +58,56 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
         uint8_t *sector = UDisk_Out_Buf + slot * SECTOR_SIZE;
         uint16_t next = (slot + 1 == UDISK_BUF_SECTORS) ? 0 : slot + 1;
 
-        if (sent) {
-            if (!wait_for_sector_usb2()) {
+        uint16_t index = received;
+        bool have_input = index < total_sectors;
+        if (have_input) {
+            if (received && !wait_for_sector_usb2()) {
                 ok = false;
                 break;
             }
             received++;
+            if (received < total_sectors)
+                receive_sector_usb2(UDisk_Out_Buf + next * SECTOR_SIZE);
         }
 
-        /* Three disjoint slots: SD writes the previous encrypted sector,
-         * the CPU prepares this one, and USB receives the next one. */
-        if (received < total_sectors)
-            receive_sector_usb2(UDisk_Out_Buf + next * SECTOR_SIZE);
-
-        if (!encrypt)
+        /* During the previous SD transfer, finish the pending sector
+         * and prepare the newly received one. USB fills the next slot. */
+        uint8_t *ready = sector;
+        if (encrypt) {
+            ready = pending;
+            if (pending)
+                phantomdrive_xts_finish(pending);
+            if (have_input && slot)
+                phantomdrive_xts_begin(sector, slot);
+        } else {
             phantomdrive_snoop_write(sector, SECTOR_SIZE, lba + sent);
-        else if (slot != 0)
-            phantomdrive_xts_xor(sector, slot);
+        }
 
         if (sent && !sd_write_stream_wait_gap()) {
             ok = false;
             break;
         }
-        if (encrypt) {
+
+        /* AES and SD share the DMA path, so run AES at the block gap.
+         * A final iteration without input drains the last sector. */
+        if (encrypt && have_input) {
             if (slot == 0) {
-                phantomdrive_xts_prepare(physical_lba + sent, total_sectors - sent);
-                phantomdrive_xts_xor(sector, slot);
+                phantomdrive_xts_prepare(physical_lba + index, total_sectors - index);
+                phantomdrive_xts_begin(sector, slot);
             }
             phantomdrive_xts_aes(sector, true);
-            phantomdrive_xts_xor(sector, slot);
+            pending = sector;
         }
 
-        if (sent == 0)
-            ok = sd_write_stream_start(physical_lba, sector, total_sectors);
-        else
-            sd_write_stream_next(sector);
-        if (!ok)
-            break;
-        sent++;
+        if (ready) {
+            if (sent == 0)
+                ok = sd_write_stream_start(physical_lba, ready, total_sectors);
+            else
+                sd_write_stream_next(ready);
+            if (!ok)
+                break;
+            sent++;
+        }
         slot = next;
     }
 
@@ -107,7 +120,8 @@ static void write_stream_usb2(uint16_t total_sectors, uint32_t lba)
     if (!ok) {
         bot_set_sense(SENSE_KEY_MEDIUM_ERROR, SENSE_ASC_WRITE_ERROR, CSW_STATUS_FAILED);
         /* The last block handed to SD has not been confirmed. */
-        g_bot.residue = (uint32_t)(total_sectors - (sent ? sent - 1 : 0)) * SECTOR_SIZE;
+        uint16_t confirmed = sent ? sent - 1 : 0;
+        g_bot.residue = (uint32_t)(total_sectors - confirmed) * SECTOR_SIZE;
         if (received < total_sectors) {
             R8_UEP1_RX_CTRL = (R8_UEP1_RX_CTRL & ~RB_UEP_RRES_MASK) | UEP_R_RES_STALL;
             R8_USB_INT_FG = RB_USB_IF_TRANSFER;

@@ -20,8 +20,10 @@ void phantomdrive_try_unlock(void);
 bool phantomdrive_is_locked(void);
 /* Prepare one ring of sector tweaks for the current MSC request. */
 void phantomdrive_xts_prepare(uint32_t sd_lba, uint16_t remaining);
-void phantomdrive_xts_xor(uint8_t *sector, uint16_t slot);
+/* Begin, AES and finish must operate on one sector in order. */
+void phantomdrive_xts_begin(uint8_t *sector, uint16_t slot);
 void phantomdrive_xts_aes(uint8_t *sector, bool write);
+void phantomdrive_xts_finish(uint8_t *sector);
 void phantomdrive_ecdc_disable_data_path(void);
 
 static inline uint32_t compute_physical_lba(uint32_t host_lba)
